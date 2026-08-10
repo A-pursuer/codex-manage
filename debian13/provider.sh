@@ -297,6 +297,81 @@ finally:
 PY
 }
 
+# 为"当前不活跃、但之前配置/使用过"的 provider 追加只读的 [model_providers.X]
+# 定义到 $2 指向的临时配置文件里，不改变顶层 model_provider/model 等选中项。
+# 原因：codex resume 会按历史会话记录里保存的 provider id 去当前 config.toml
+# 的 [model_providers] 表里查定义，而不是用内置默认值兜底；只要切换过一次
+# CPA<->DeepSeek，写配置的逻辑原本会整份重写 config.toml、只保留当前活跃
+# provider 的定义，导致用另一个 provider 生成的历史会话在 codex resume 时报
+# "Model provider `X` not found (code -32600)"。这里只读本地已保存的设置
+# （get_setting，不触发交互式提问），且用空字符串当 default 探测该 provider
+# 是否真的配置/用过，没配置过就跳过——避免从未用过 CPA 的用户在切到 DeepSeek
+# 时被迫补填 CPA 地址。
+append_inactive_provider_shadow() {
+  local active_mode="$1" tmp="$2" base model ws secret
+
+  if [[ "$active_mode" != "cpa" ]]; then
+    base="$(get_setting cpa base_url "")"
+    model="$(get_setting cpa model "")"
+    if [[ -n "$base" && -n "$model" ]]; then
+      ws="$(get_setting cpa supports_websockets false)"
+      secret="$(toml_escape "$CPA_SECRET_FILE")"
+      base="$(toml_escape "$(normalize_url "$base")")"
+      cat >> "$tmp" <<EOF
+
+# 以下为 CPA 的只读占位定义（当前活跃 provider 是 ${active_mode}）。
+# 仅用于 codex resume 找回用 CPA 生成的历史会话，不代表当前正在使用 CPA。
+[model_providers.${CPA_PROVIDER_ID}]
+name = "CLIProxyAPI"
+base_url = "${base}"
+wire_api = "responses"
+supports_websockets = ${ws}
+request_max_retries = 4
+stream_max_retries = 5
+stream_idle_timeout_ms = 300000
+
+[model_providers.${CPA_PROVIDER_ID}.auth]
+command = "cat"
+args = ["${secret}"]
+timeout_ms = 5000
+refresh_interval_ms = 0
+EOF
+      [[ $? -eq 0 ]] || return 1
+    fi
+  fi
+
+  if [[ "$active_mode" != "deepseek" ]]; then
+    base="$(get_setting deepseek base_url "")"
+    model="$(get_setting deepseek model "")"
+    if [[ -n "$base" && -n "$model" ]]; then
+      secret="$(toml_escape "$DEEPSEEK_SECRET_FILE")"
+      base="$(toml_escape "$(normalize_url "$base")")"
+      cat >> "$tmp" <<EOF
+
+# 以下为 DeepSeek 的只读占位定义（当前活跃 provider 是 ${active_mode}）。
+# 仅用于 codex resume 找回用 DeepSeek 生成的历史会话，不代表当前正在使用 DeepSeek。
+[model_providers.${DEEPSEEK_PROVIDER_ID}]
+name = "DeepSeek"
+base_url = "${base}"
+wire_api = "responses"
+supports_websockets = false
+request_max_retries = 4
+stream_max_retries = 5
+stream_idle_timeout_ms = 300000
+
+[model_providers.${DEEPSEEK_PROVIDER_ID}.auth]
+command = "cat"
+args = ["${secret}"]
+timeout_ms = 5000
+refresh_interval_ms = 0
+EOF
+      [[ $? -eq 0 ]] || return 1
+    fi
+  fi
+
+  return 0
+}
+
 write_cpa_config() {
   local key="$1"
   write_secret_atomic "$CPA_SECRET_FILE" "$key" || return 1
@@ -332,6 +407,7 @@ refresh_interval_ms = 0
 EOF
   local cat_rc=$?
   if [[ $cat_rc -ne 0 ]]; then rm -f "$tmp"; return 1; fi
+  append_inactive_provider_shadow cpa "$tmp" || { rm -f "$tmp"; return 1; }
   chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$CONFIG_FILE" || { rm -f "$tmp"; return 1; }
 
@@ -386,6 +462,7 @@ refresh_interval_ms = 0
 EOF
   local cat_rc=$?
   if [[ $cat_rc -ne 0 ]]; then rm -f "$tmp"; return 1; fi
+  append_inactive_provider_shadow deepseek "$tmp" || { rm -f "$tmp"; return 1; }
   chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
   mv -f "$tmp" "$CONFIG_FILE" || { rm -f "$tmp"; return 1; }
 

@@ -371,6 +371,72 @@ function Write-DeepSeekCatalog([string]$Model) {
     Set-RestrictedFileAcl -Path $script:DeepSeekCatalogFile -StateRoot $script:ProviderStateRoot
 }
 
+    # 为"当前不活跃、但之前配置/使用过"的 provider 补写只读的 [model_providers.X]
+    # 定义，不改变顶层 model_provider/model 等选中项。原因：codex resume 会按
+    # 历史会话记录里保存的 provider id 去当前 config.toml 的 [model_providers]
+    # 表里查定义，而不是用内置默认值兜底；只要切换过一次 CPA<->DeepSeek，
+    # Write-ProviderConfig 原本会整份重写 config.toml、只保留当前活跃 provider
+    # 的定义，导致用另一个 provider 生成的历史会话在 codex resume 时报
+    # "Model provider `X` not found (code -32600)"。这里只读取本地已保存的
+    # 设置（Get-SettingValue，不触发交互式提问），且要求该 provider 的 section
+    # 在 local.settings.json 里确实存在（即真的配置/用过），否则跳过——避免
+    # 从未用过 CPA 的用户在切到 DeepSeek 时被迫补填 CPA 地址。
+function Get-InactiveProviderShadowLines([string]$ActiveMode) {
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $helperToml = ConvertTo-TomlString $script:ProviderHelperFile
+
+    if ($ActiveMode -ne 'cpa' -and $script:LocalSettings.Contains('cpa')) {
+        $baseUrl = Get-SettingValue 'cpa' 'base_url' ''
+        $model = Get-SettingValue 'cpa' 'model' ''
+        if ($baseUrl -and $model) {
+            $ws = if ([bool](Get-SettingValue 'cpa' 'supports_websockets' $false)) { 'true' } else { 'false' }
+            $lines.Add('')
+            $lines.Add('# 以下为 CPA 的只读占位定义（当前活跃 provider 是 ' + $ActiveMode + '）。')
+            $lines.Add('# 仅用于 codex resume 找回用 CPA 生成的历史会话，不代表当前正在使用 CPA。')
+            $lines.Add('[model_providers.cliproxyapi]')
+            $lines.Add('name = "CLIProxyAPI"')
+            $lines.Add('base_url = ' + (ConvertTo-TomlString $baseUrl))
+            $lines.Add('wire_api = "responses"')
+            $lines.Add('supports_websockets = ' + $ws)
+            $lines.Add('request_max_retries = 4')
+            $lines.Add('stream_max_retries = 5')
+            $lines.Add('stream_idle_timeout_ms = 300000')
+            $lines.Add('')
+            $lines.Add('[model_providers.cliproxyapi.auth]')
+            $lines.Add('command = "powershell.exe"')
+            $lines.Add('args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ' + $helperToml + ', "-TokenFile", ' + (ConvertTo-TomlString $script:CpaTokenFile) + ']')
+            $lines.Add('timeout_ms = 5000')
+            $lines.Add('refresh_interval_ms = 0')
+        }
+    }
+
+    if ($ActiveMode -ne 'deepseek' -and $script:LocalSettings.Contains('deepseek')) {
+        $baseUrl = Get-SettingValue 'deepseek' 'base_url' ''
+        $model = Get-SettingValue 'deepseek' 'model' ''
+        if ($baseUrl -and $model) {
+            $lines.Add('')
+            $lines.Add('# 以下为 DeepSeek 的只读占位定义（当前活跃 provider 是 ' + $ActiveMode + '）。')
+            $lines.Add('# 仅用于 codex resume 找回用 DeepSeek 生成的历史会话，不代表当前正在使用 DeepSeek。')
+            $lines.Add('[model_providers.deepseek]')
+            $lines.Add('name = "DeepSeek"')
+            $lines.Add('base_url = ' + (ConvertTo-TomlString $baseUrl))
+            $lines.Add('wire_api = "responses"')
+            $lines.Add('supports_websockets = false')
+            $lines.Add('request_max_retries = 4')
+            $lines.Add('stream_max_retries = 5')
+            $lines.Add('stream_idle_timeout_ms = 300000')
+            $lines.Add('')
+            $lines.Add('[model_providers.deepseek.auth]')
+            $lines.Add('command = "powershell.exe"')
+            $lines.Add('args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ' + $helperToml + ', "-TokenFile", ' + (ConvertTo-TomlString $script:DeepSeekTokenFile) + ']')
+            $lines.Add('timeout_ms = 5000')
+            $lines.Add('refresh_interval_ms = 0')
+        }
+    }
+
+    return $lines
+}
+
 function Write-ProviderConfig([string]$Mode, $Settings) {
     Write-ProviderTokenHelper
 
@@ -440,6 +506,8 @@ function Write-ProviderConfig([string]$Mode, $Settings) {
     } else {
         Stop-WithError "未知模式：$Mode"
     }
+
+    foreach ($shadowLine in (Get-InactiveProviderShadowLines $Mode)) { $lines.Add($shadowLine) }
 
     $lines.Add('')
     Write-Utf8TextAtomic -Path $script:ConfigFile -Text ($lines -join [Environment]::NewLine)
