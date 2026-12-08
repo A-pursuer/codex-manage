@@ -36,7 +36,10 @@ function Save-BootstrapModule([string]$Name) {
         return
     }
 
-    $uri = $script:ManagerRepoRawBase.TrimEnd('/') + '/' + $Name
+    # 加时间戳参数绕过 raw.githubusercontent.com 的 CDN 缓存，
+    # 保证"每次运行都拿到 main 最新脚本"在设计上真正成立。
+    $cacheBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $uri = $script:ManagerRepoRawBase.TrimEnd('/') + '/' + $Name + '?v=' + $cacheBust
     $lastError = ''
     try {
         Invoke-WebRequest -Uri $uri -OutFile $dest -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'Codex-Interface-Manager-Win11/2.0' }

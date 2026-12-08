@@ -91,7 +91,10 @@ function Get-ManagerModuleFile([string]$Name) {
         return $path
     }
 
-    $uri = $script:ManagerRepoRawBase.TrimEnd('/') + '/' + $Name + '.ps1'
+    # 加时间戳参数绕过 raw.githubusercontent.com 的 CDN 缓存（否则刚推送的
+    # 修复可能要等几分钟才生效，甚至菜单和模块版本不一致）。
+    $cacheBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $uri = $script:ManagerRepoRawBase.TrimEnd('/') + '/' + $Name + '.ps1?v=' + $cacheBust
     $lastError = ''
     try {
         Invoke-WebRequest -Uri $uri -OutFile $path -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'Codex-Interface-Manager-Win11/2.0' }

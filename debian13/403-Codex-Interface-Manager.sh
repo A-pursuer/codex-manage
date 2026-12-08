@@ -41,8 +41,9 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "[INFO] 正在从 GitHub 拉取 Codex 接口管理脚本..."
+STAMP="$(date +%s)"
 for _f in common.sh menu.sh; do
-  if ! curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -o "$WORKDIR/$_f" "$REPO_RAW_BASE/$_f"; then
+  if ! curl -fsSL --retry 3 --connect-timeout 10 --max-time 60 -o "$WORKDIR/$_f" "$REPO_RAW_BASE/$_f?v=$STAMP"; then
     echo "[ERROR] 无法下载 $_f，请检查网络后重试。" >&2
     exit 1
   fi

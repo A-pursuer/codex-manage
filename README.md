@@ -9,20 +9,22 @@ Codex CLI 的"接口管理"模块脚本仓库：账号切换（auth.json）+ 供
 **Windows 11（cmd）**
 
 ```bat
-curl -fsSL -o "%TEMP%\codex-403.cmd" https://raw.githubusercontent.com/A-pursuer/codex-manage/main/win11/403-Codex-Interface-Manager.cmd && call "%TEMP%\codex-403.cmd" & del /f /q "%TEMP%\codex-403.cmd"
+curl -fsSL -o "%TEMP%\codex-403.cmd" "https://raw.githubusercontent.com/A-pursuer/codex-manage/main/win11/403-Codex-Interface-Manager.cmd?v=%RANDOM%" && call "%TEMP%\codex-403.cmd" & del /f /q "%TEMP%\codex-403.cmd"
 ```
 
 **Windows 11（PowerShell）**
 
 ```powershell
-$p = "$env:TEMP\codex-403.cmd"; iwr https://raw.githubusercontent.com/A-pursuer/codex-manage/main/win11/403-Codex-Interface-Manager.cmd -OutFile $p; & $p; Remove-Item $p -Force
+$p = "$env:TEMP\codex-403.cmd"; iwr "https://raw.githubusercontent.com/A-pursuer/codex-manage/main/win11/403-Codex-Interface-Manager.cmd?v=$(Get-Random)" -OutFile $p; & $p; Remove-Item $p -Force
 ```
 
 **Debian 13（Linux）**
 
 ```bash
-d=$(mktemp -d) && curl -fsSL -o "$d/403.sh" https://raw.githubusercontent.com/A-pursuer/codex-manage/main/debian13/403-Codex-Interface-Manager.sh && bash "$d/403.sh"; rm -rf "$d"
+d=$(mktemp -d) && curl -fsSL -o "$d/403.sh" "https://raw.githubusercontent.com/A-pursuer/codex-manage/main/debian13/403-Codex-Interface-Manager.sh?v=$(date +%s)" && bash "$d/403.sh"; rm -rf "$d"
 ```
+
+> `?v=...` 只是为了绕过 `raw.githubusercontent.com` 的 CDN 缓存，保证每次运行拿到的是 main 最新脚本；不影响文件内容。
 
 运行流程（和 `bash <(curl -Ls ...)` 类安装器一致）：
 
