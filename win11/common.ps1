@@ -119,6 +119,20 @@ function Decode-JwtPayload([string]$Token, [string]$FieldName) {
     }
 }
 
+# 把外部命令（codex / node / powershell 子进程）的输出整理成可匹配的纯文本：
+# - 去掉 NUL（某些 PowerShell 子进程重定向会产生 UTF-16 风格的输出）
+# - 去掉 ANSI 颜色/OSC 控制序列（否则 "Logged in using ChatGPT" 中间会夹着 ESC）
+# - 把 NBSP / 全角空格统一成普通空格
+function ConvertTo-ManagerPlainText([string]$Text) {
+    if ($null -eq $Text) { return '' }
+    $value = $Text -replace "`0", ''
+    $value = [regex]::Replace($value, '\x1B\[[0-9;?]*[ -/]*[@-~]', '')
+    $value = [regex]::Replace($value, '\x1B\][^\x07]*(\x07|\x1B\\)', '')
+    $value = $value.Replace([string][char]0x00A0, ' ').Replace([string][char]0x3000, ' ')
+    $value = $value -replace '[\u200B-\u200F\u2060\uFEFF]', ''
+    return $value
+}
+
 function Get-Sha256Hex([string]$Text) {
     $sha = [Security.Cryptography.SHA256]::Create()
     try {

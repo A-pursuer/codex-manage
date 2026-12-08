@@ -549,11 +549,36 @@ function Test-CodexLoginStatus($Settings) {
         $output = ''
         if (Test-Path -LiteralPath $stdout) { $output += [IO.File]::ReadAllText($stdout) }
         if (Test-Path -LiteralPath $stderr) { $output += [IO.File]::ReadAllText($stderr) }
-        $output = $output.Trim()
+        # codex 可能给状态行加 ANSI 颜色，或经由 PowerShell 子进程重定向后带 NUL，
+        # 直接对原始文本做 -match 会失败（终端里看起来却完全正常）。
+        $output = ConvertTo-ManagerPlainText $output
+        $output = [regex]::Replace($output, '\s+', ' ').Trim()
+
+        # 字节级兜底：去掉 NUL / ANSI 后按 Latin-1 原样映射，这样无论子进程实际
+        # 用 UTF-8、UTF-16LE/BE、GBK 还是带颜色的输出，都能找到 ASCII 状态词。
+        $rawPlain = ''
+        foreach ($statusFile in @($stdout, $stderr)) {
+            if (Test-Path -LiteralPath $statusFile -PathType Leaf) {
+                $filtered = [System.Collections.Generic.List[byte]]::new()
+                foreach ($b in [IO.File]::ReadAllBytes($statusFile)) {
+                    if ($b -ne 0) { $filtered.Add([byte]$b) }
+                }
+                $rawPlain += [Text.Encoding]::GetEncoding(28591).GetString($filtered.ToArray())
+            }
+        }
+        $rawPlain = ConvertTo-ManagerPlainText $rawPlain
+        $rawPlain = [regex]::Replace($rawPlain, '\s+', ' ').Trim()
+
+        if ($env:CODEX_MANAGER_DEBUG_STATUS -eq '1' -and $output) {
+            $codes = @($output.ToCharArray() | Select-Object -First 160 | ForEach-Object { 'U+{0:X4}' -f [int]$_ })
+            Write-Warn ('status 原始码点：' + ($codes -join ' '))
+        }
         # 有的 codex 版本/场景（例如 refresh_token 在线刷新失败、或新增了非致命
         # 警告）会在已经打印 "Logged in using ChatGPT" 的同时返回非 0 退出码。
         # 以实际状态输出为准：只要明确报告已登录就视为切换成功，退出码仅告警。
-        if ($output -match '(?i)Logged in using ChatGPT') {
+        $loggedIn = ($output -match '(?i)Logged\s+in\s+using\s+ChatGPT') -or
+                    ($rawPlain -match '(?i)Logged\s+in\s+using\s+ChatGPT')
+        if ($loggedIn) {
             if ($process.ExitCode -ne 0) {
                 Write-Warn "codex login status 退出码为 $($process.ExitCode)，但输出显示已登录；继续。"
             }

@@ -512,15 +512,19 @@ test_codex_login_status() {
   else
     rc=$?
   fi
+  # codex 可能给状态行加 ANSI 颜色，或经由 PowerShell 子进程重定向后带 NUL，
+  # 直接 grep 原始字节会失败（终端里看起来却完全正常）。
+  local clean
+  clean="$(clean_console_text "$out")"
   # 有的 codex 版本/场景会在已经打印 "Logged in using ChatGPT" 的同时返回非 0
   # 退出码（例如 refresh_token 在线刷新失败或新增了非致命警告）。以状态输出为准。
-  if grep -Fqi "Logged in using ChatGPT" "$out"; then
+  if printf '%s' "$clean" | grep -Fqi "Logged in using ChatGPT"; then
     [[ $rc -eq 0 ]] || warn "codex login status 退出码为 $rc，但输出显示已登录；继续。"
     info "codex login status：Logged in using ChatGPT"
     rm -f "$out"
     return 0
   fi
-  warn "codex login status 返回：$(tr '\n' ' ' < "$out" 2>/dev/null)"
+  warn "codex login status 返回：$clean"
   rm -f "$out"
   return 1
 }

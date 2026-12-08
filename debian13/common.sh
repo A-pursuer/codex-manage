@@ -68,6 +68,17 @@ write_secret_atomic() {
   mv -f "$tmp" "$target" || { rm -f "$tmp"; return 1; }
 }
 
+# 把外部命令重定向输出整理成可匹配的纯文本：
+# - 去掉 NUL（PowerShell 子进程重定向可能产生 UTF-16 风格输出）
+# - 去掉 ANSI 颜色/OSC 控制序列
+# - 连续空白压成一个空格
+clean_console_text() {
+  local file="$1"
+  tr -d '\000' < "$file" 2>/dev/null \
+    | sed 's|\x1b\[[0-9;?]*[ -/]*[@-~]||g' \
+    | tr -s '[:space:]' ' '
+}
+
 safe_excerpt() {
   local file="$1" key="$2"
   python3 - "$file" "$key" <<'PY'
