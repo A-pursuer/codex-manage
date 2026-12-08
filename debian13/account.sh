@@ -118,7 +118,7 @@ def epoch_to_utc(v):
     if v is None:
         return ""
     try:
-        return datetime.datetime.utcfromtimestamp(int(v)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return datetime.datetime.fromtimestamp(int(v), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     except Exception:
         return ""
 
@@ -210,7 +210,7 @@ if not email and not user_id:
 
 plan_type = get_str(get_prop(access_auth, "chatgpt_plan_type")) or get_str(get_prop(id_auth, "chatgpt_plan_type")) or "unknown"
 
-now_utc = datetime.datetime.utcnow()
+now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
 last_refresh = rfc3339_to_utc(root.get("last_refresh"))
 if not last_refresh:
     last_refresh = epoch_to_utc(get_prop(access_claims, "iat"))
@@ -332,7 +332,7 @@ src, label, reason = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(src, encoding="utf-8") as f:
     meta = json.load(f)
 meta["label"] = label
-meta["saved_at"] = datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+meta["saved_at"] = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 meta["save_reason"] = reason
 json.dump(meta, sys.stdout, ensure_ascii=False, indent=2)
 sys.stdout.write("\n")
@@ -458,7 +458,7 @@ import json, sys, datetime
 exists, reason, fingerprint, email = sys.argv[1] == "true", sys.argv[2], sys.argv[3], sys.argv[4]
 json.dump({
     "exists": exists,
-    "captured_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+    "captured_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
     "reason": reason,
     "fingerprint": fingerprint,
     "email": email,
@@ -707,7 +707,7 @@ import json, sys, datetime
 exists, fingerprint, email = sys.argv[1] == "true", sys.argv[2], sys.argv[3]
 json.dump({
     "exists": exists,
-    "captured_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+    "captured_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
     "fingerprint": fingerprint,
     "email": email,
 }, sys.stdout, ensure_ascii=False, indent=2)
@@ -813,7 +813,7 @@ save_original_config_snapshot() {
   python3 - "$exists" > "$tmp" <<'PY'
 import json, sys, datetime
 exists = sys.argv[1] == "true"
-json.dump({"exists": exists, "captured_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%fZ")}, sys.stdout, ensure_ascii=False, indent=2)
+json.dump({"exists": exists, "captured_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")}, sys.stdout, ensure_ascii=False, indent=2)
 sys.stdout.write("\n")
 PY
   chmod 600 "$tmp" 2>/dev/null || true
@@ -839,7 +839,7 @@ backup_config() {
   python3 - "$exists" "$reason" > "$tmp" <<'PY'
 import json, sys, datetime
 exists, reason = sys.argv[1] == "true", sys.argv[2]
-json.dump({"exists": exists, "captured_at": datetime.datetime.utcnow().strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "reason": reason}, sys.stdout, ensure_ascii=False, indent=2)
+json.dump({"exists": exists, "captured_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "reason": reason}, sys.stdout, ensure_ascii=False, indent=2)
 sys.stdout.write("\n")
 PY
   chmod 600 "$tmp" 2>/dev/null || true
