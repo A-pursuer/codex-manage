@@ -9,13 +9,13 @@ Codex CLI 的"接口管理"模块脚本仓库：账号切换（auth.json）+ 供
 **Windows 11（cmd）**
 
 ```bat
-curl -fsSL -o "%TEMP%\codex-403.cmd" https://raw.githubusercontent.com/A-pursuer/codex-manage/main/win11/403-Codex-Interface-Manager.cmd && call "%TEMP%\codex-403.cmd"
+curl -fsSL -o "%TEMP%\codex-403.cmd" https://raw.githubusercontent.com/A-pursuer/codex-manage/main/win11/403-Codex-Interface-Manager.cmd && call "%TEMP%\codex-403.cmd" & del /f /q "%TEMP%\codex-403.cmd"
 ```
 
 **Windows 11（PowerShell）**
 
 ```powershell
-$p = "$env:TEMP\codex-403.cmd"; iwr https://raw.githubusercontent.com/A-pursuer/codex-manage/main/win11/403-Codex-Interface-Manager.cmd -OutFile $p; & $p
+$p = "$env:TEMP\codex-403.cmd"; iwr https://raw.githubusercontent.com/A-pursuer/codex-manage/main/win11/403-Codex-Interface-Manager.cmd -OutFile $p; & $p; Remove-Item $p -Force
 ```
 
 **Debian 13（Linux）**
@@ -31,8 +31,8 @@ d=$(mktemp -d) && curl -fsSL -o "$d/403.sh" https://raw.githubusercontent.com/A-
 3. 进入统一菜单；
 4. 选中某个功能（如"切换到 CPA"）时，才拉取该功能需要的模块（`provider` / `account`），
    执行完立即删除模块文件；
-5. 退出时删除整个工作临时目录；Linux 推荐命令最后的 `rm -rf "$d"` 会把下载入口的临时目录也删掉。
-   Windows 的 `.cmd` 只在从 `%TEMP%` 直接运行时自清理，不会误删用户保存的本地副本。
+5. 退出时删除整个工作临时目录。入口文件本身由推荐命令末尾的清理步骤删除：
+   Windows 用 `& del /f /q "%TEMP%\codex-403.cmd"`（不能放在批处理里自删，cmd 会按字节偏移继续读取已删除的文件），Linux 用 `rm -rf "$d"`。
 
 因为脚本不落地缓存，**每次运行都会拉到 main 最新版本**，所以没有"检查更新"菜单项。
 如果当前网络访问不了 GitHub，脚本会在下载阶段直接报错，不会带着旧缓存继续跑。

@@ -6,9 +6,12 @@ Title 403. Codex Interface Manager - Windows 11
 rem ==========================================================================
 rem 403. Codex 接口管理（Windows 11）一行命令入口
 rem
-rem   curl -fsSL -o "%TEMP%\codex-403.cmd" https://raw.githubusercontent.com/A-pursuer/codex-manage/main/win11/403-Codex-Interface-Manager.cmd && call "%TEMP%\codex-403.cmd"
+rem   先用 curl 下载本文件到 %TEMP%\codex-403.cmd，再 call 运行，最后删除入口文件。
+rem   （完整命令见 README；rem 行里不要出现命令分隔符，cmd 仍会解析它。）
 rem
-rem 本文件只负责：建临时目录 -> 下载 PowerShell bootstrap -> 运行 -> 清理。
+rem 本文件只负责：建临时目录 -> 下载 PowerShell bootstrap -> 运行 -> 清理工作目录。
+rem 入口文件由用户的一行命令在 call 返回后删除，不要在本文件里自删：
+rem cmd 按字节偏移继续读取被删的批处理会导致乱码命令。
 rem 真正的菜单/功能脚本由 bootstrap 和菜单按需从 GitHub main 拉取。
 rem ==========================================================================
 
@@ -37,17 +40,12 @@ set "RC=%ERRORLEVEL%"
 :cleanup
 rd /s /q "%WORKDIR%" >nul 2>&1
 if exist "%WORKDIR%" (
-    start "" /min cmd /c "timeout /t 2 >nul & rd /s /q ""%WORKDIR%"""
+    start "" /min cmd /c "ping -n 3 127.0.0.1 >nul & rd /s /q ""%WORKDIR%"""
 )
 
-rem 只有从 %TEMP% 目录直接运行时才自清理，避免误删用户保存的本地副本。
-rem 延迟 2 秒，避免和正在执行的批处理冲突。
-if /i "%~dp0"=="%TEMP%\" (
-    del /f /q "%~f0" >nul 2>&1
-    if exist "%~f0" (
-        start "" /min cmd /c "timeout /t 2 >nul & del /f /q ""%~f0"""
-    )
-)
+rem 注意：不要在这里删除入口文件。cmd 按字节偏移继续读取正在执行的批处理，
+rem 文件被删后剩余行会变成乱码命令。入口文件由用户的一行命令在 call 返回后删除，
+rem 具体命令见 README。
 
 echo.
 echo [INFO] Exit code: %RC%
