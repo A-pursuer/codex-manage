@@ -48,10 +48,10 @@ function Initialize-UnifiedManager {
     if ($env:OS -ne 'Windows_NT') { Stop-WithError '本工具仅支持 Windows 11。' }
     if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) { Stop-WithError 'USERPROFILE 环境变量为空。' }
 
-    try {
-        [Console]::OutputEncoding = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
-        [Console]::InputEncoding = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList $false
-    } catch {}
+    # 注意：控制台编码只在 bootstrap（403-...ps1）进程启动、任何输出之前设置一次。
+    # 不要在这里再设置 [Console]::OutputEncoding/InputEncoding：在已有输出的控制台
+    # 里二次设置会让 conhost 重绘屏幕缓冲，在部分 Windows/终端组合下表现为
+    # 横幅里的中文被重复渲染（"接接口口"）。
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     } catch {}
@@ -200,12 +200,12 @@ function Show-UnifiedStatus {
 
 function Show-UnifiedMenu {
     Write-Host ''
-    Write-Host '========================================================' -ForegroundColor White
-    Write-Host ' Codex 接口管理（Windows 11）' -ForegroundColor White
+    Write-Host '========================================================'
+    Write-Host ' Codex 接口管理 (Windows 11)'
     Write-Host " CODEX_HOME: $script:CodexHome"
-    Write-Host ' 运行模式：临时目录 + 按需拉取脚本（退出时自动清理）'
-    Write-Host ' 每次启动都会从 GitHub main 拉取最新脚本，无需手动检查更新。'
-    Write-Host '========================================================' -ForegroundColor White
+    Write-Host ' 临时目录运行，退出时自动清理'
+    Write-Host ' 每次启动拉取 GitHub main 最新脚本'
+    Write-Host '========================================================'
 
     while ($true) {
         Write-Host ''
