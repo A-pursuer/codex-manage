@@ -1143,8 +1143,9 @@ function Switch-ToProviderMode([string]$Mode) {
 }
 
 function Restore-ProviderOriginal {
-    $currentMode = Get-ManagedProviderMode
-    $settings = if ($currentMode) { Get-ProviderRuntimeSettings $currentMode } else { Get-ProviderCommonSettings }
+    # 恢复原配置/时间戳备份只需要通用开关，不应该为了拿 RefuseIfRunning /
+    # BackupKeep 而向用户追问当前 provider 的 base_url/model。
+    $settings = Get-ProviderCommonSettings
     Assert-CodexNotRunning $settings.RefuseIfRunning
     $original = Join-Path $script:ProviderOriginalDir 'snapshot'
     if (-not (Test-Path -LiteralPath (Join-Path $original 'meta.json') -PathType Leaf)) {
@@ -1194,8 +1195,9 @@ function Get-ProviderBackupRows {
 }
 
 function Restore-ProviderTimestampBackup {
-    $currentMode = Get-ManagedProviderMode
-    $settings = if ($currentMode) { Get-ProviderRuntimeSettings $currentMode } else { Get-ProviderCommonSettings }
+    # 恢复原配置/时间戳备份只需要通用开关，不应该为了拿 RefuseIfRunning /
+    # BackupKeep 而向用户追问当前 provider 的 base_url/model。
+    $settings = Get-ProviderCommonSettings
     Assert-CodexNotRunning $settings.RefuseIfRunning
     $rows = @(Get-ProviderBackupRows)
     if ($rows.Count -eq 0) {
