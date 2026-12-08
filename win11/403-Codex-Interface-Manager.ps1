@@ -48,7 +48,7 @@ function Save-BootstrapModule([string]$Name) {
         $lastError = $_.Exception.Message
     }
     try {
-        & curl.exe -fsSL --retry 3 --max-time 60 -o $dest $uri 2>$null
+        & curl.exe -fsSL --retry 5 --retry-all-errors --max-time 60 -o $dest $uri 2>$null
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $dest -PathType Leaf) -and ((Get-Item -LiteralPath $dest).Length -gt 0)) { return }
     } catch {}
 

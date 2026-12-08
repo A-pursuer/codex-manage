@@ -103,7 +103,7 @@ function Get-ManagerModuleFile([string]$Name) {
         $lastError = $_.Exception.Message
     }
     try {
-        & curl.exe -fsSL --retry 3 --max-time 60 -o $path $uri 2>$null
+        & curl.exe -fsSL --retry 5 --retry-all-errors --max-time 60 -o $path $uri 2>$null
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $path -PathType Leaf) -and ((Get-Item -LiteralPath $path).Length -gt 0)) { return $path }
     } catch {}
 
