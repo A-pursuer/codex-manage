@@ -512,7 +512,10 @@ test_codex_login_status() {
   else
     rc=$?
   fi
-  if [[ $rc -eq 0 ]] && grep -Fqi "Logged in using ChatGPT" "$out"; then
+  # 有的 codex 版本/场景会在已经打印 "Logged in using ChatGPT" 的同时返回非 0
+  # 退出码（例如 refresh_token 在线刷新失败或新增了非致命警告）。以状态输出为准。
+  if grep -Fqi "Logged in using ChatGPT" "$out"; then
+    [[ $rc -eq 0 ]] || warn "codex login status 退出码为 $rc，但输出显示已登录；继续。"
     info "codex login status：Logged in using ChatGPT"
     rm -f "$out"
     return 0

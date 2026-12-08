@@ -550,7 +550,13 @@ function Test-CodexLoginStatus($Settings) {
         if (Test-Path -LiteralPath $stdout) { $output += [IO.File]::ReadAllText($stdout) }
         if (Test-Path -LiteralPath $stderr) { $output += [IO.File]::ReadAllText($stderr) }
         $output = $output.Trim()
-        if ($process.ExitCode -eq 0 -and $output -match '(?i)Logged in using ChatGPT') {
+        # 有的 codex 版本/场景（例如 refresh_token 在线刷新失败、或新增了非致命
+        # 警告）会在已经打印 "Logged in using ChatGPT" 的同时返回非 0 退出码。
+        # 以实际状态输出为准：只要明确报告已登录就视为切换成功，退出码仅告警。
+        if ($output -match '(?i)Logged in using ChatGPT') {
+            if ($process.ExitCode -ne 0) {
+                Write-Warn "codex login status 退出码为 $($process.ExitCode)，但输出显示已登录；继续。"
+            }
             Write-Info 'codex login status：Logged in using ChatGPT'
             return $true
         }
