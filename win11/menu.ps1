@@ -97,13 +97,13 @@ function Get-ManagerModuleFile([string]$Name) {
     $uri = $script:ManagerRepoRawBase.TrimEnd('/') + '/' + $Name + '.ps1?v=' + $cacheBust
     $lastError = ''
     try {
-        Invoke-WebRequest -Uri $uri -OutFile $path -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'Codex-Interface-Manager-Win11/2.0' }
+        Invoke-WebRequest -Uri $uri -OutFile $path -UseBasicParsing -TimeoutSec 30 -Headers @{ 'User-Agent' = 'Codex-Interface-Manager-Win11/2.0' }
         if ((Test-Path -LiteralPath $path -PathType Leaf) -and ((Get-Item -LiteralPath $path).Length -gt 0)) { return $path }
     } catch {
         $lastError = $_.Exception.Message
     }
     try {
-        & curl.exe -fsSL --retry 5 --retry-all-errors --max-time 60 -o $path $uri 2>$null
+        & curl.exe -fsSL --retry 4 --retry-all-errors --max-time 30 -o $path $uri 2>$null
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $path -PathType Leaf) -and ((Get-Item -LiteralPath $path).Length -gt 0)) { return $path }
     } catch {}
 
@@ -152,6 +152,7 @@ function Show-AccountSwitchSubmenu {
         Write-Host '4) 删除已保存账号'
         Write-Host '0) 返回上级菜单'
         $choice = Read-Host '请选择'
+        if ([Console]::IsInputRedirected -and [string]::IsNullOrWhiteSpace([string]$choice)) { Write-Info '输入已结束。'; return }
         switch ($choice) {
             '1' { Import-FromClipboard; return }
             '2' { Import-FromJsonFile; return }
@@ -174,6 +175,7 @@ function Show-BackupManagementSubmenu {
         Write-Host '5) 手动同步当前 auth.json 到账号保险库'
         Write-Host '0) 返回上级菜单'
         $choice = Read-Host '请选择'
+        if ([Console]::IsInputRedirected -and [string]::IsNullOrWhiteSpace([string]$choice)) { Write-Info '输入已结束。'; return }
         switch ($choice) {
             '1' { Restore-AccountTimestampBackup; return }
             '2' { Restore-OriginalAuth; return }
@@ -216,6 +218,10 @@ function Show-UnifiedMenu {
         Write-Host '7) 备份管理'
         Write-Host '0) 退出'
         $choice = Read-Host '请选择 [0-7]'
+        if ([Console]::IsInputRedirected -and [string]::IsNullOrWhiteSpace([string]$choice)) {
+            Write-Info '输入已结束，已退出。'
+            return
+        }
 
         try {
             switch ($choice) {

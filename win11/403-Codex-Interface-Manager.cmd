@@ -28,7 +28,7 @@ if not exist "%WORKDIR%" mkdir "%WORKDIR%" >nul 2>&1
 
 where curl.exe >nul 2>&1
 if not errorlevel 1 (
-    curl.exe -fsSL --retry 5 --retry-all-errors --max-time 60 -o "%LAUNCHER%" "%RAW%/403-Codex-Interface-Manager.ps1?v=%RANDOM%"
+    curl.exe -fsSL --retry 4 --retry-all-errors --max-time 30 -o "%LAUNCHER%" "%RAW%/403-Codex-Interface-Manager.ps1?v=%RANDOM%"
 ) else (
     powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -Command "[Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri '%RAW%/403-Codex-Interface-Manager.ps1?v=%RANDOM%' -OutFile '%LAUNCHER%'"
 )
@@ -50,5 +50,4 @@ if exist "%WORKDIR%" (
 
 echo.
 echo [INFO] Exit code: %RC%
-pause
 exit /b %RC%

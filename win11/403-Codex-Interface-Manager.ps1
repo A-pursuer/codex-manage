@@ -42,13 +42,13 @@ function Save-BootstrapModule([string]$Name) {
     $uri = $script:ManagerRepoRawBase.TrimEnd('/') + '/' + $Name + '?v=' + $cacheBust
     $lastError = ''
     try {
-        Invoke-WebRequest -Uri $uri -OutFile $dest -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'Codex-Interface-Manager-Win11/2.0' }
+        Invoke-WebRequest -Uri $uri -OutFile $dest -UseBasicParsing -TimeoutSec 30 -Headers @{ 'User-Agent' = 'Codex-Interface-Manager-Win11/2.0' }
         if ((Test-Path -LiteralPath $dest -PathType Leaf) -and ((Get-Item -LiteralPath $dest).Length -gt 0)) { return }
     } catch {
         $lastError = $_.Exception.Message
     }
     try {
-        & curl.exe -fsSL --retry 5 --retry-all-errors --max-time 60 -o $dest $uri 2>$null
+        & curl.exe -fsSL --retry 4 --retry-all-errors --max-time 30 -o $dest $uri 2>$null
         if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $dest -PathType Leaf) -and ((Get-Item -LiteralPath $dest).Length -gt 0)) { return }
     } catch {}
 

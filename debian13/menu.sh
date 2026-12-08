@@ -76,7 +76,7 @@ download_manager_module() {
   local name="$1" dest="$2"
   [[ -s "$dest" ]] && return 0
   # 时间戳参数绕过 raw.githubusercontent.com 的 CDN 缓存，确保拿到 main 最新模块。
-  curl -fsSL --retry 5 --retry-all-errors --connect-timeout 10 --max-time 60 \
+  curl -fsSL --retry 4 --retry-all-errors --connect-timeout 10 --max-time 30 \
     -o "$dest" "${MANAGER_REPO_RAW_BASE}/${name}.sh?v=$(date +%s)" || return 1
   [[ -s "$dest" ]]
 }
