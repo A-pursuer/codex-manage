@@ -129,6 +129,13 @@ get_local_settings_path() {
   printf '%s' "$(get_manager_state_root)/local.settings.json"
 }
 
+# 模块按需拉取的来源与本次运行的临时目录。bootstrap 会显式设置；
+# 这里提供默认值，方便单独 source 模块做测试时也能正常工作。
+MANAGER_REPO_RAW_BASE="${MANAGER_REPO_RAW_BASE:-https://raw.githubusercontent.com/A-pursuer/codex-manage/main/debian13}"
+if [[ -z "${MANAGER_TEMP_DIR:-}" ]]; then
+  MANAGER_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/codex-interface-manager.XXXXXX")"
+fi
+
 # 由 menu.sh（或 bootstrap）在 source 完所有模块后调用一次，
 # 设好全局路径变量供 provider.sh / account.sh 共用。
 init_manager_paths() {

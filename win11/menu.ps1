@@ -7,9 +7,10 @@ Codex 接口管理 - menu.ps1（统一入口）
 提供一个统一菜单。本文件业务逻辑很薄，主要做参数初始化和菜单调度，
 真正的业务函数都在 provider.ps1 / account.ps1 里。
 
-调用约定：由本地 bootstrap 脚本（403-Codex-Interface-Manager-Win11.ps1）
-依次 dot-source common.ps1 -> provider.ps1 -> account.ps1 -> menu.ps1，
-再调用 Show-UnifiedMenu 进入主循环。
+调用约定：bootstrap 脚本（403-Codex-Interface-Manager.ps1）把 common.ps1 和
+本文件拉到临时目录后 dot-source，再调用 Show-UnifiedMenu。provider.ps1 /
+account.ps1 不预先加载，而是在选中对应功能时按需从 GitHub 拉取到临时目录、
+dot-source、执行，执行后立即删除该模块文件（见 Invoke-ManagerModules）。
 
 安全边界（沿用原 401/402 的既有约定，未改变）：
 - provider 相关操作只碰 config.toml 的 provider 字段 + cpa-switcher-401-win11 状态目录
@@ -42,7 +43,7 @@ function Exit-ManagerSingleInstance {
     }
 }
 
-# 由 bootstrap 脚本在 dot-source 完 4 个模块文件之后调用一次。
+# 由 bootstrap 脚本在 dot-source 完 common.ps1 和 menu.ps1 之后调用一次。
 function Initialize-UnifiedManager {
     if ($env:OS -ne 'Windows_NT') { Stop-WithError '本工具仅支持 Windows 11。' }
     if ([string]::IsNullOrWhiteSpace($env:USERPROFILE)) { Stop-WithError 'USERPROFILE 环境变量为空。' }
@@ -65,11 +66,77 @@ function Initialize-UnifiedManager {
     }
     Set-RestrictedDirectoryAcl $script:ManagerStateRoot
 
+    # 临时目录由 bootstrap 提供（一般是 %TEMP%\codex-interface-manager-xxxx）；
+    # 直接 dot-source 本文件调试时退化为自建一个并在退出时清理。
+    if ([string]::IsNullOrWhiteSpace($script:ManagerTempDir)) {
+        $script:ManagerTempDir = Join-Path ([IO.Path]::GetTempPath()) ('codex-interface-manager-' + [Guid]::NewGuid().ToString('N'))
+        $script:ManagerOwnsTempDir = $true
+    }
+    if (-not (Test-Path -LiteralPath $script:ManagerTempDir -PathType Container)) {
+        [void](New-Item -ItemType Directory -Path $script:ManagerTempDir -Force)
+    }
+    if ([string]::IsNullOrWhiteSpace($script:ManagerRepoRawBase)) {
+        $script:ManagerRepoRawBase = 'https://raw.githubusercontent.com/A-pursuer/codex-manage/main/win11'
+    }
+    $script:ManagerLoadedModules = @{}
+
     Import-LocalSettings
     Enter-ManagerSingleInstance
+}
 
-    Initialize-ProviderModule
-    Initialize-AccountModule
+# 把远端模块拉到本次运行的临时目录；调用方负责在用完后删除。
+function Get-ManagerModuleFile([string]$Name) {
+    $path = Join-Path $script:ManagerTempDir ($Name + '.ps1')
+    if ((Test-Path -LiteralPath $path -PathType Leaf) -and ((Get-Item -LiteralPath $path).Length -gt 0)) {
+        return $path
+    }
+
+    $uri = $script:ManagerRepoRawBase.TrimEnd('/') + '/' + $Name + '.ps1'
+    $lastError = ''
+    try {
+        Invoke-WebRequest -Uri $uri -OutFile $path -UseBasicParsing -TimeoutSec 60 -Headers @{ 'User-Agent' = 'Codex-Interface-Manager-Win11/2.0' }
+        if ((Test-Path -LiteralPath $path -PathType Leaf) -and ((Get-Item -LiteralPath $path).Length -gt 0)) { return $path }
+    } catch {
+        $lastError = $_.Exception.Message
+    }
+    try {
+        & curl.exe -fsSL --retry 3 --max-time 60 -o $path $uri 2>$null
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $path -PathType Leaf) -and ((Get-Item -LiteralPath $path).Length -gt 0)) { return $path }
+    } catch {}
+
+    $detail = if ($lastError) { "：$lastError" } else { '' }
+    Stop-WithError "无法从 GitHub 拉取模块 $Name.ps1$detail"
+}
+
+# 按需拉取并执行一个功能模块：
+# 1. 只下载本次功能需要的模块文件（provider / account）；
+# 2. dot-source 后立即初始化，再执行传入的操作；
+# 3. 无论成功失败，finally 都删除刚下载的模块文件，保持临时目录干净。
+# 注意：dot-source 发生在函数作用域内，模块函数只在这一层可见，
+# 传给 -Action 的脚本块通过 & 调用，能正常解析到这些函数。
+function Invoke-ManagerModules {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Names,
+        [Parameter(Mandatory = $true)][scriptblock]$Action
+    )
+
+    $paths = [System.Collections.Generic.List[string]]::new()
+    try {
+        foreach ($name in $Names) {
+            $path = Get-ManagerModuleFile $name
+            $paths.Add($path)
+            . $path
+        }
+        foreach ($name in $Names) {
+            if ($name -eq 'provider') { Initialize-ProviderModule }
+            elseif ($name -eq 'account') { Initialize-AccountModule }
+        }
+        & $Action
+    } finally {
+        foreach ($path in $paths) {
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 function Show-AccountSwitchSubmenu {
@@ -126,20 +193,13 @@ function Show-UnifiedStatus {
     Show-ProviderStatusAndTest
 }
 
-function Invoke-ManagerUpdateCheck {
-    $updateCommand = Get-Command Sync-ManagerModulesFromGitHub -ErrorAction SilentlyContinue
-    if ($null -eq $updateCommand) {
-        Write-Warn '当前运行方式不支持在线检查更新（未找到同步函数，可能是离线/独立文件运行模式）。'
-        return
-    }
-    & Sync-ManagerModulesFromGitHub
-}
-
 function Show-UnifiedMenu {
     Write-Host ''
     Write-Host '========================================================' -ForegroundColor White
     Write-Host ' Codex 接口管理（Windows 11）' -ForegroundColor White
     Write-Host " CODEX_HOME: $script:CodexHome"
+    Write-Host ' 运行模式：临时目录 + 按需拉取脚本（退出时自动清理）'
+    Write-Host ' 每次启动都会从 GitHub main 拉取最新脚本，无需手动检查更新。'
     Write-Host '========================================================' -ForegroundColor White
 
     while ($true) {
@@ -151,25 +211,23 @@ function Show-UnifiedMenu {
         Write-Host '5) 修改供应商参数（CPA / DeepSeek 的地址、模型、推理强度）'
         Write-Host '6) 状态总览（当前账号 + 当前供应商 + 连通性测试）'
         Write-Host '7) 备份管理'
-        Write-Host '8) 检查更新'
         Write-Host '0) 退出'
-        $choice = Read-Host '请选择 [0-8]'
+        $choice = Read-Host '请选择 [0-7]'
 
         try {
             switch ($choice) {
-                '1' { Show-AccountSwitchSubmenu }
-                '2' { Switch-ToProviderMode 'cpa' }
-                '3' { Switch-ToProviderMode 'deepseek' }
-                '4' { Restore-ProviderOriginal }
+                '1' { Invoke-ManagerModules 'account' { Show-AccountSwitchSubmenu } }
+                '2' { Invoke-ManagerModules 'provider' { Switch-ToProviderMode 'cpa' } }
+                '3' { Invoke-ManagerModules 'provider' { Switch-ToProviderMode 'deepseek' } }
+                '4' { Invoke-ManagerModules 'provider' { Restore-ProviderOriginal } }
                 '5' {
                     $modeChoice = Read-Host '修改哪个供应商的参数？[1=CPA / 2=DeepSeek]'
-                    if ($modeChoice -eq '1') { Edit-ProviderSettings 'cpa' }
-                    elseif ($modeChoice -eq '2') { Edit-ProviderSettings 'deepseek' }
+                    if ($modeChoice -eq '1') { Invoke-ManagerModules 'provider' { Edit-ProviderSettings 'cpa' } }
+                    elseif ($modeChoice -eq '2') { Invoke-ManagerModules 'provider' { Edit-ProviderSettings 'deepseek' } }
                     else { Write-Warn '无效选择。' }
                 }
-                '6' { Show-UnifiedStatus }
-                '7' { Show-BackupManagementSubmenu }
-                '8' { Invoke-ManagerUpdateCheck }
+                '6' { Invoke-ManagerModules 'account', 'provider' { Show-UnifiedStatus } }
+                '7' { Invoke-ManagerModules 'account', 'provider' { Show-BackupManagementSubmenu } }
                 '0' { Write-Info '已退出。'; return }
                 default { Write-Warn "无效选项：$choice" }
             }

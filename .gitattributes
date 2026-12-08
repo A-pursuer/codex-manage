@@ -1,0 +1,13 @@
+* text=auto
+
+# Debian 脚本必须在任何平台 checkout 后都是 LF，否则 bash 会报
+# "syntax error near unexpected token `${\r'"
+*.sh text eol=lf
+
+# PowerShell 脚本保持文本规范化即可（Windows 检出为 CRLF 不影响解析）
+*.ps1 text
+
+# 批处理必须原样保留 CRLF：用户是直接从 raw.githubusercontent.com 下载
+# .cmd 运行的，GitHub raw 返回的是仓库 blob 本身（不会做 checkout 转换）。
+# LF-only 的 batch 在 goto/多行 if 块下可能解析异常，所以这里关闭归一化。
+*.cmd -text

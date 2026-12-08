@@ -2,12 +2,17 @@
 
 本文档记录 Codex 接口管理（`win11/provider.ps1`）已支持、以及未来打算评估接入的模型供应商。
 
-新增一个供应商 **不需要**新框架/插件系统，只需要：
+新增一个供应商 **不需要**新框架/插件系统，但要注意切换时只改自己管理的配置，不能影响用户其他配置：
+
 1. 在 `provider.ps1` 的 `Get-ProviderRuntimeSettings`、`Write-ProviderConfig`、`Get-ModeLabel`、
    `Test-ResponsesEndpoint`（expected 标记）等函数里，仿照现有 `cpa`/`deepseek` 分支加一个新的 `$Mode` 分支。
-2. 在下表加一行，记录接入方式、要求，方便以后回顾"当时为什么这么接"。
-3. 涉及个人基础设施细节（自建代理地址等）的默认值留空，靠 `Read-SettingOrPrompt` 首次使用时交互式输入，
-   不要把个人 base_url/model 写死进会公开托管到 GitHub 的脚本正文。
+2. 把新 provider 的表名加入 `Test-ManagedProviderTableName`（PowerShell）/
+   `managed_prefixes`（bash 里的 `merge_provider_config`），以及 `Get-ProviderShadowBlock`
+   / `append_inactive_provider_shadow`，否则切换时不会替换它的旧定义、resume 也找不到它。
+3. 两个菜单文件（`win11/menu.ps1`、`debian13/menu.sh`）里补一个入口。
+4. 在下表加一行，记录接入方式、要求，方便以后回顾"当时为什么这么接"。
+5. 涉及个人基础设施细节（自建代理地址等）的默认值留空，靠 `Read-SettingOrPrompt` /
+   `read_setting_or_prompt` 首次使用时交互式输入，不要把个人 base_url/model 写死进会公开托管到 GitHub 的脚本正文。
 
 ## 已支持
 

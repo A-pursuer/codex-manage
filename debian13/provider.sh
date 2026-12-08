@@ -310,7 +310,7 @@ PY
 append_inactive_provider_shadow() {
   local active_mode="$1" tmp="$2" base model ws secret
 
-  if [[ "$active_mode" != "cpa" ]]; then
+  if [[ "$active_mode" != "cpa" ]] && ! grep -Fq "[model_providers.${CPA_PROVIDER_ID}]" "$tmp"; then
     base="$(get_setting cpa base_url "")"
     model="$(get_setting cpa model "")"
     if [[ -n "$base" && -n "$model" ]]; then
@@ -340,7 +340,7 @@ EOF
     fi
   fi
 
-  if [[ "$active_mode" != "deepseek" ]]; then
+  if [[ "$active_mode" != "deepseek" ]] && ! grep -Fq "[model_providers.${DEEPSEEK_PROVIDER_ID}]" "$tmp"; then
     base="$(get_setting deepseek base_url "")"
     model="$(get_setting deepseek model "")"
     if [[ -n "$base" && -n "$model" ]]; then
@@ -372,24 +372,212 @@ EOF
   return 0
 }
 
+# 把"本工具管理的字段/表"与"用户原有配置"合并写回 config.toml。
+# 旧实现是整份重写，会静默丢掉 mcp_servers / notify / agents / env /
+# projects / tui / windows / service_tier 等所有非托管配置。这里改为：
+# - 根级只替换 model / model_provider / 推理强度 / model_catalog_json；
+# - 只替换 [model_providers.cliproxyapi] 和 [model_providers.deepseek]；
+# - 其余内容（含注释和顺序）原样保留。
+# 参数：模式 root_block_file provider_block_file shadow_block_file
+merge_provider_config() {
+  local mode="$1" root_file="$2" provider_file="$3" shadow_file="$4" tmp rc
+  tmp="$(mktemp "${CONFIG_FILE}.tmp.XXXXXX")" || return 1
+  python3 - "$CONFIG_FILE" "$root_file" "$provider_file" "$shadow_file" "$mode" "$DEEPSEEK_CATALOG_FILE" > "$tmp" <<'PY'
+import re
+import sys
+
+config_path, root_path, provider_path, shadow_path, mode, catalog = sys.argv[1:7]
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return ""
+
+
+text = read(config_path)
+
+managed_root = {
+    "model",
+    "model_provider",
+    "model_reasoning_effort",
+    "plan_mode_reasoning_effort",
+    "preferred_auth_method",
+    "forced_login_method",
+}
+managed_prefixes = ("model_providers.cliproxyapi", "model_providers.deepseek")
+
+
+def bracket_delta(line):
+    depth = 0
+    quote = None
+    escaped = False
+    for ch in line:
+        if quote:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch in "[{":
+            depth += 1
+        elif ch in "]}":
+            depth -= 1
+    return depth
+
+
+root_lines = []
+tables = []
+current = None
+skip = False
+depth = 0
+
+for line in re.split(r"\r\n|\n|\r", text):
+    if skip:
+        depth += bracket_delta(line)
+        if depth <= 0:
+            skip = False
+            depth = 0
+        continue
+
+    match = re.match(r"^\s*\[\[\s*(.+?)\s*\]\]\s*(?:#.*)?$", line) or re.match(
+        r"^\s*\[\s*(.+?)\s*\]\s*(?:#.*)?$", line
+    )
+    if match:
+        current = {"name": match.group(1).strip(), "lines": [line]}
+        tables.append(current)
+        continue
+
+    if current is None:
+        if re.match(r"^\s*#\s*Managed by Codex", line) or re.match(r"^\s*#\s*Mode:", line):
+            continue
+        key_match = re.match(r"^\s*([A-Za-z0-9_\-]+)\s*=", line)
+        if key_match:
+            key = key_match.group(1)
+            if key in managed_root:
+                delta = bracket_delta(line)
+                if delta > 0:
+                    skip = True
+                    depth = delta
+                continue
+            if key == "model_catalog_json":
+                value_match = re.match(r'^\s*model_catalog_json\s*=\s*"(.*)"\s*$', line)
+                value = value_match.group(1) if value_match else ""
+                value = value.replace("\\\\", "\\").replace('\\"', '"')
+                if mode == "deepseek" or value == catalog:
+                    continue
+        root_lines.append(line)
+    else:
+        current["lines"].append(line)
+
+
+def trim(lines):
+    items = list(lines)
+    while items and not items[0].strip():
+        items.pop(0)
+    while items and not items[-1].strip():
+        items.pop()
+    return items
+
+
+parents = []
+others = []
+for table in tables:
+    name = table["name"].strip('"').strip("'")
+    lowered = name.lower()
+    if lowered in managed_prefixes or any(
+        lowered.startswith(prefix + ".") for prefix in managed_prefixes
+    ):
+        continue
+    if lowered == "model_providers":
+        parents.extend(table["lines"])
+    else:
+        others.append(table)
+
+root_block = read(root_path).rstrip("\n")
+provider_block = read(provider_path).rstrip("\n")
+shadow_block = read(shadow_path).rstrip("\n")
+
+parts = [root_block]
+trimmed_root = trim(root_lines)
+if trimmed_root:
+    parts.append("\n".join(trimmed_root))
+trimmed_parents = trim(parents)
+if trimmed_parents:
+    parts.append("\n".join(trimmed_parents))
+parts.append(provider_block)
+if shadow_block:
+    parts.append(shadow_block)
+for table in others:
+    trimmed = trim(table["lines"])
+    if trimmed:
+        parts.append("\n".join(trimmed))
+
+out = "\n\n".join(part for part in parts if part.strip())
+out = re.sub(r"\n{3,}", "\n\n", out).strip("\n") + "\n"
+sys.stdout.write(out)
+PY
+  rc=$?
+  if [[ $rc -ne 0 ]]; then rm -f "$tmp"; return 1; fi
+  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$CONFIG_FILE"
+}
+
+# 恢复首次原配置/时间戳备份后，补写缺失的 provider 占位定义，保证切换前
+# 生成的历史会话仍然可以 codex resume；已存在的定义不会重复追加。
+# 参数：当前活跃模式（可为空，表示官方/未知，此时两个 provider 都会补齐）。
+ensure_resume_shadows() {
+  local active_mode="${1:-}" tmp
+  tmp="$(mktemp "${CONFIG_FILE}.tmp.XXXXXX")" || return 1
+  if [[ -f "$CONFIG_FILE" ]]; then
+    cp -- "$CONFIG_FILE" "$tmp" || { rm -f "$tmp"; return 1; }
+  else
+    : > "$tmp"
+  fi
+  append_inactive_provider_shadow "$active_mode" "$tmp" || { rm -f "$tmp"; return 1; }
+  if [[ -f "$CONFIG_FILE" ]] && cmp -s -- "$CONFIG_FILE" "$tmp"; then
+    rm -f "$tmp"
+    return 0
+  fi
+  if [[ ! -s "$tmp" ]]; then
+    rm -f "$tmp"
+    return 0
+  fi
+  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
+  mv -f "$tmp" "$CONFIG_FILE" || return 1
+  info "已补写只读 provider 占位定义（仅用于 codex resume 历史会话，不改变当前生效的 provider）。"
+}
+
 write_cpa_config() {
   local key="$1"
   write_secret_atomic "$CPA_SECRET_FILE" "$key" || return 1
 
-  local tmp base model secret
-  tmp="$(mktemp "${CONFIG_FILE}.tmp.XXXXXX")" || return 1
+  local root_tmp prov_tmp shadow_tmp base model secret
+  root_tmp="$(mktemp)"; prov_tmp="$(mktemp)"; shadow_tmp="$(mktemp)"
+  if [[ -z "$root_tmp" || -z "$prov_tmp" || -z "$shadow_tmp" ]]; then
+    rm -f -- "$root_tmp" "$prov_tmp" "$shadow_tmp"
+    return 1
+  fi
   base="$(toml_escape "$CPA_BASE_URL")"
   model="$(toml_escape "$CPA_MODEL")"
   secret="$(toml_escape "$CPA_SECRET_FILE")"
 
-  cat > "$tmp" <<EOF
+  cat > "$root_tmp" <<EOF
 # Managed by Codex 接口管理 (provider module, 原 401)
 # Mode: CPA
 model = "${model}"
 model_provider = "${CPA_PROVIDER_ID}"
 model_reasoning_effort = "${CPA_REASONING_EFFORT}"
 plan_mode_reasoning_effort = "${CPA_PLAN_REASONING_EFFORT}"
+EOF
 
+  cat > "$prov_tmp" <<EOF
 [model_providers.${CPA_PROVIDER_ID}]
 name = "CLIProxyAPI"
 base_url = "${base}"
@@ -405,11 +593,14 @@ args = ["${secret}"]
 timeout_ms = 5000
 refresh_interval_ms = 0
 EOF
-  local cat_rc=$?
-  if [[ $cat_rc -ne 0 ]]; then rm -f "$tmp"; return 1; fi
-  append_inactive_provider_shadow cpa "$tmp" || { rm -f "$tmp"; return 1; }
-  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
-  mv -f "$tmp" "$CONFIG_FILE" || { rm -f "$tmp"; return 1; }
+
+  : > "$shadow_tmp"
+  if ! append_inactive_provider_shadow cpa "$shadow_tmp" \
+     || ! merge_provider_config cpa "$root_tmp" "$prov_tmp" "$shadow_tmp"; then
+    rm -f -- "$root_tmp" "$prov_tmp" "$shadow_tmp"
+    return 1
+  fi
+  rm -f -- "$root_tmp" "$prov_tmp" "$shadow_tmp"
 
   printf 'format=2\nmode=cpa\nprovider=%s\nbase_url=%s\nmodel=%s\nchanged_at=%s\n' \
     "$CPA_PROVIDER_ID" "$CPA_BASE_URL" "$CPA_MODEL" "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
@@ -421,14 +612,18 @@ write_deepseek_config() {
   write_secret_atomic "$DEEPSEEK_SECRET_FILE" "$key" || return 1
   write_deepseek_catalog || return 1
 
-  local tmp base model secret catalog
-  tmp="$(mktemp "${CONFIG_FILE}.tmp.XXXXXX")" || return 1
+  local root_tmp prov_tmp shadow_tmp base model secret catalog
+  root_tmp="$(mktemp)"; prov_tmp="$(mktemp)"; shadow_tmp="$(mktemp)"
+  if [[ -z "$root_tmp" || -z "$prov_tmp" || -z "$shadow_tmp" ]]; then
+    rm -f -- "$root_tmp" "$prov_tmp" "$shadow_tmp"
+    return 1
+  fi
   base="$(toml_escape "$DEEPSEEK_BASE_URL")"
   model="$(toml_escape "$DEEPSEEK_MODEL")"
   secret="$(toml_escape "$DEEPSEEK_SECRET_FILE")"
   catalog="$(toml_escape "$DEEPSEEK_CATALOG_FILE")"
 
-  cat > "$tmp" <<EOF
+  cat > "$root_tmp" <<EOF
 # Managed by Codex 接口管理 (provider module, 原 401)
 # Mode: DeepSeek V4 Flash
 model = "${model}"
@@ -444,7 +639,9 @@ model_provider = "${DEEPSEEK_PROVIDER_ID}"
 model_reasoning_effort = "${DEEPSEEK_REASONING_EFFORT}"
 plan_mode_reasoning_effort = "${DEEPSEEK_PLAN_REASONING_EFFORT}"
 model_catalog_json = "${catalog}"
+EOF
 
+  cat > "$prov_tmp" <<EOF
 [model_providers.${DEEPSEEK_PROVIDER_ID}]
 name = "DeepSeek"
 base_url = "${base}"
@@ -460,11 +657,14 @@ args = ["${secret}"]
 timeout_ms = 5000
 refresh_interval_ms = 0
 EOF
-  local cat_rc=$?
-  if [[ $cat_rc -ne 0 ]]; then rm -f "$tmp"; return 1; fi
-  append_inactive_provider_shadow deepseek "$tmp" || { rm -f "$tmp"; return 1; }
-  chmod 600 "$tmp" || { rm -f "$tmp"; return 1; }
-  mv -f "$tmp" "$CONFIG_FILE" || { rm -f "$tmp"; return 1; }
+
+  : > "$shadow_tmp"
+  if ! append_inactive_provider_shadow deepseek "$shadow_tmp" \
+     || ! merge_provider_config deepseek "$root_tmp" "$prov_tmp" "$shadow_tmp"; then
+    rm -f -- "$root_tmp" "$prov_tmp" "$shadow_tmp"
+    return 1
+  fi
+  rm -f -- "$root_tmp" "$prov_tmp" "$shadow_tmp"
 
   printf 'format=2\nmode=deepseek\nprovider=%s\nbase_url=%s\nmodel=%s\nchanged_at=%s\n' \
     "$DEEPSEEK_PROVIDER_ID" "$DEEPSEEK_BASE_URL" "$DEEPSEEK_MODEL" "$(date -u +'%Y-%m-%dT%H:%M:%SZ')" \
@@ -477,11 +677,41 @@ get_config_field() {
   sed -n "s/^[[:space:]]*${field}[[:space:]]*=[[:space:]]*\"\\([^\"]*\\)\".*/\\1/p" "$CONFIG_FILE" 2>/dev/null | head -1
 }
 
+# 只读取指定 [model_providers.<id>] 表里的字段，避免被其他 provider 或
+# resume 占位定义里的同名字段干扰（旧实现用 grep 全文件匹配会误判）。
+get_provider_table_field() {
+  local provider_id="$1" field="$2"
+  python3 - "$CONFIG_FILE" "$provider_id" "$field" <<'PY'
+import re
+import sys
+
+path, provider, field = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(path, encoding="utf-8") as fh:
+        text = fh.read()
+except OSError:
+    sys.exit(0)
+
+current = None
+for line in re.split(r"\r\n|\n|\r", text):
+    match = re.match(r"^\s*\[\s*(.+?)\s*\]\s*(?:#.*)?$", line)
+    if match:
+        current = match.group(1).strip().strip('"').strip("'")
+        continue
+    if current != "model_providers." + provider:
+        continue
+    value_match = re.match(r"^\s*" + re.escape(field) + r'\s*=\s*"((?:[^"\\]|\\.)*)"', line)
+    if value_match:
+        sys.stdout.write(value_match.group(1).replace("\\\\", "\\").replace('\\"', '"'))
+        break
+PY
+}
+
 validate_cpa_config() {
   [[ -f "$CONFIG_FILE" && -s "$CPA_SECRET_FILE" ]] || return 1
   [[ "$(get_config_field model_provider)" == "$CPA_PROVIDER_ID" ]] || return 1
   [[ "$(get_config_field model)" == "$CPA_MODEL" ]] || return 1
-  grep -Fq "base_url = \"$(toml_escape "$CPA_BASE_URL")\"" "$CONFIG_FILE" || return 1
+  [[ "$(get_provider_table_field "$CPA_PROVIDER_ID" base_url)" == "$(normalize_url "$CPA_BASE_URL")" ]] || return 1
   grep -Eq '^[[:space:]]*wire_api[[:space:]]*=[[:space:]]*"responses"' "$CONFIG_FILE" || return 1
 }
 
@@ -489,7 +719,7 @@ validate_deepseek_config() {
   [[ -f "$CONFIG_FILE" && -s "$DEEPSEEK_SECRET_FILE" && -s "$DEEPSEEK_CATALOG_FILE" ]] || return 1
   [[ "$(get_config_field model_provider)" == "$DEEPSEEK_PROVIDER_ID" ]] || return 1
   [[ "$(get_config_field model)" == "$DEEPSEEK_MODEL" ]] || return 1
-  grep -Fq "base_url = \"$(toml_escape "$DEEPSEEK_BASE_URL")\"" "$CONFIG_FILE" || return 1
+  [[ "$(get_provider_table_field "$DEEPSEEK_PROVIDER_ID" base_url)" == "$(normalize_url "$DEEPSEEK_BASE_URL")" ]] || return 1
   python3 - "$DEEPSEEK_CATALOG_FILE" "$DEEPSEEK_MODEL" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -755,6 +985,7 @@ restore_provider_original() {
     restore_provider_snapshot "$backup" || true
     die "恢复首次原配置失败；已尝试回滚到操作前状态。"
   fi
+  ensure_resume_shadows "" || warn "补写 resume 占位定义失败，历史会话可能无法 resume。"
 
   echo ""
   echo "========== 恢复原 Codex 配置摘要 =========="
@@ -875,6 +1106,7 @@ restore_provider_timestamp_backup() {
     restore_provider_snapshot "$pre" || true
     die "恢复时间戳备份失败；已尝试回滚。"
   fi
+  ensure_resume_shadows "" || warn "补写 resume 占位定义失败，历史会话可能无法 resume。"
   info "已恢复备份：$selected"
   info "恢复操作前状态保存在：$pre"
 }

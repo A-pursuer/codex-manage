@@ -23,6 +23,11 @@ Set-StrictMode -Version 2.0
 # 保证如果这台机器之前跑过独立版 401，其备份/密钥仍可被识别、解密。
 $script:ProviderDpapiEntropy = [Text.Encoding]::UTF8.GetBytes('401-codex-cpa-win11-dpapi-v1')
 
+# 仅在写 DeepSeek 配置时为 true：此时必须清掉用户原有的 model_catalog_json，
+# 避免同一个 key 在 config.toml 里出现两次。其他模式下只清理"本工具自己写的
+# 那个路径"，用户自定义的 catalog 会原样保留。
+$script:ManagerDropCatalog = $false
+
 function Test-ReasoningEffort([string]$Value) {
     return $Value -in @('minimal', 'low', 'medium', 'high', 'xhigh')
 }
@@ -34,6 +39,29 @@ function Test-PlanReasoningEffort([string]$Value) {
 function Test-UrlLooksValid([string]$Value) {
     $uri = $null
     return [Uri]::TryCreate($Value, [UriKind]::Absolute, [ref]$uri) -and $uri.Scheme -in @('http', 'https')
+}
+
+# 只读取与具体供应商无关的通用开关（不触发任何交互式提问）。
+# 恢复原配置/备份时即使当前不是受管模式（官方登录），也需要这些开关。
+function Get-ProviderCommonSettings {
+    $testMode = Get-SettingValue 'provider' 'test_mode' 'full'
+    $httpTimeout = [int](Get-SettingValue 'provider' 'http_timeout_sec' 60)
+    $codexTestTimeout = [int](Get-SettingValue 'provider' 'codex_test_timeout_sec' 120)
+    $refuseIfRunning = [bool](Get-SettingValue 'provider' 'refuse_if_codex_running' $true)
+    $backupKeep = [int](Get-SettingValue 'provider' 'backup_keep' 30)
+
+    if ($testMode -notin @('full', 'api', 'none')) { Stop-WithError 'provider.test_mode 只能为 full / api / none。' }
+    if ($httpTimeout -lt 5) { Stop-WithError 'provider.http_timeout_sec 不应小于 5 秒。' }
+    if ($codexTestTimeout -lt 10) { Stop-WithError 'provider.codex_test_timeout_sec 不应小于 10 秒。' }
+    if ($backupKeep -eq 0 -or $backupKeep -lt -1) { Stop-WithError 'provider.backup_keep 只能为 -1 或大于等于 1。' }
+
+    return [pscustomobject]@{
+        TestMode = $testMode
+        HttpTimeout = $httpTimeout
+        CodexTestTimeout = $codexTestTimeout
+        RefuseIfRunning = $refuseIfRunning
+        BackupKeep = $backupKeep
+    }
 }
 
 # 读取（必要时交互式补全）本次切换所需的全部参数。
@@ -381,81 +409,187 @@ function Write-DeepSeekCatalog([string]$Model) {
     # 设置（Get-SettingValue，不触发交互式提问），且要求该 provider 的 section
     # 在 local.settings.json 里确实存在（即真的配置/用过），否则跳过——避免
     # 从未用过 CPA 的用户在切到 DeepSeek 时被迫补填 CPA 地址。
-function Get-InactiveProviderShadowLines([string]$ActiveMode) {
-    $lines = [System.Collections.Generic.List[string]]::new()
-    $helperToml = ConvertTo-TomlString $script:ProviderHelperFile
+# ==================== config.toml 合并工具 ====================
+# 下面这些函数让 provider 模块在切换时只替换"自己管理的字段和表"，
+# 其余内容（mcp_servers / notify / agents / env / projects / tui / windows /
+# service_tier / 用户自定义 model_catalog_json 等）原样保留。
+# 旧实现是整份重写 config.toml，会静默丢掉所有非托管配置。
 
-    if ($ActiveMode -ne 'cpa' -and $script:LocalSettings.Contains('cpa')) {
-        $baseUrl = Get-SettingValue 'cpa' 'base_url' ''
-        $model = Get-SettingValue 'cpa' 'model' ''
-        if ($baseUrl -and $model) {
-            $ws = if ([bool](Get-SettingValue 'cpa' 'supports_websockets' $false)) { 'true' } else { 'false' }
-            $lines.Add('')
-            $lines.Add('# 以下为 CPA 的只读占位定义（当前活跃 provider 是 ' + $ActiveMode + '）。')
-            $lines.Add('# 仅用于 codex resume 找回用 CPA 生成的历史会话，不代表当前正在使用 CPA。')
-            $lines.Add('[model_providers.cliproxyapi]')
-            $lines.Add('name = "CLIProxyAPI"')
-            $lines.Add('base_url = ' + (ConvertTo-TomlString $baseUrl))
-            $lines.Add('wire_api = "responses"')
-            $lines.Add('supports_websockets = ' + $ws)
-            $lines.Add('request_max_retries = 4')
-            $lines.Add('stream_max_retries = 5')
-            $lines.Add('stream_idle_timeout_ms = 300000')
-            $lines.Add('')
-            $lines.Add('[model_providers.cliproxyapi.auth]')
-            $lines.Add('command = "powershell.exe"')
-            $lines.Add('args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ' + $helperToml + ', "-TokenFile", ' + (ConvertTo-TomlString $script:CpaTokenFile) + ']')
-            $lines.Add('timeout_ms = 5000')
-            $lines.Add('refresh_interval_ms = 0')
-        }
+function Get-TomlTableHeaderName([string]$Line) {
+    $match = [regex]::Match($Line, '^\s*\[\[\s*(.+?)\s*\]\]\s*(?:#.*)?$')
+    if (-not $match.Success) {
+        $match = [regex]::Match($Line, '^\s*\[\s*(.+?)\s*\]\s*(?:#.*)?$')
     }
-
-    if ($ActiveMode -ne 'deepseek' -and $script:LocalSettings.Contains('deepseek')) {
-        $baseUrl = Get-SettingValue 'deepseek' 'base_url' ''
-        $model = Get-SettingValue 'deepseek' 'model' ''
-        if ($baseUrl -and $model) {
-            $lines.Add('')
-            $lines.Add('# 以下为 DeepSeek 的只读占位定义（当前活跃 provider 是 ' + $ActiveMode + '）。')
-            $lines.Add('# 仅用于 codex resume 找回用 DeepSeek 生成的历史会话，不代表当前正在使用 DeepSeek。')
-            $lines.Add('[model_providers.deepseek]')
-            $lines.Add('name = "DeepSeek"')
-            $lines.Add('base_url = ' + (ConvertTo-TomlString $baseUrl))
-            $lines.Add('wire_api = "responses"')
-            $lines.Add('supports_websockets = false')
-            $lines.Add('request_max_retries = 4')
-            $lines.Add('stream_max_retries = 5')
-            $lines.Add('stream_idle_timeout_ms = 300000')
-            $lines.Add('')
-            $lines.Add('[model_providers.deepseek.auth]')
-            $lines.Add('command = "powershell.exe"')
-            $lines.Add('args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ' + $helperToml + ', "-TokenFile", ' + (ConvertTo-TomlString $script:DeepSeekTokenFile) + ']')
-            $lines.Add('timeout_ms = 5000')
-            $lines.Add('refresh_interval_ms = 0')
-        }
-    }
-
-    return $lines
+    if (-not $match.Success) { return '' }
+    return $match.Groups[1].Value.Trim()
 }
 
-function Write-ProviderConfig([string]$Mode, $Settings) {
-    Write-ProviderTokenHelper
+function Get-TomlBareKey([string]$Line) {
+    $match = [regex]::Match($Line, '^\s*([A-Za-z0-9_\-]+)\s*=')
+    if ($match.Success) { return $match.Groups[1].Value }
+    return ''
+}
 
-    $helperToml = ConvertTo-TomlString $script:ProviderHelperFile
-    $ws = if ($Settings.SupportsWebsockets) { 'true' } else { 'false' }
+# 统计一行里的括号深度变化（忽略字符串里的括号），用于把多行数组/内联表整段跳过。
+function Get-TomlBracketDelta([string]$Line) {
+    $depth = 0
+    $quote = ''
+    $escaped = $false
+    foreach ($ch in $Line.ToCharArray()) {
+        if ($quote) {
+            if ($escaped) { $escaped = $false; continue }
+            if ($ch -eq '\' -and $quote -eq '"') { $escaped = $true; continue }
+            if ($ch -eq $quote) { $quote = '' }
+            continue
+        }
+        if ($ch -eq '"' -or $ch -eq "'") { $quote = [string]$ch; continue }
+        if ($ch -eq '[' -or $ch -eq '{') { $depth++ }
+        elseif ($ch -eq ']' -or $ch -eq '}') { $depth-- }
+    }
+    return $depth
+}
+
+function Get-TomlQuotedValueFromLine([string]$Line) {
+    $match = [regex]::Match($Line, '^\s*[A-Za-z0-9_\-]+\s*=\s*"(.*)"\s*$')
+    if (-not $match.Success) { return $null }
+    return $match.Groups[1].Value.Replace('\\', '\').Replace('\"', '"')
+}
+
+function Test-ManagerManagedRootKey([string]$Key, [string]$Line) {
+    if ($Key -in @('model', 'model_provider', 'model_reasoning_effort', 'plan_mode_reasoning_effort', 'preferred_auth_method', 'forced_login_method')) {
+        return $true
+    }
+    if ($Key -eq 'model_catalog_json') {
+        if ($script:ManagerDropCatalog) { return $true }
+        $value = Get-TomlQuotedValueFromLine $Line
+        if ($null -ne $value -and $value -ne $script:DeepSeekCatalogFile) { return $false }
+        return $true
+    }
+    return $false
+}
+
+function Test-ManagedProviderTableName([string]$Name) {
+    $normalized = $Name.Trim().Trim('"').Trim("'")
+    foreach ($prefix in @('model_providers.cliproxyapi', 'model_providers.deepseek')) {
+        if ($normalized -ieq $prefix -or $normalized.StartsWith($prefix + '.', [StringComparison]::OrdinalIgnoreCase)) {
+            return $true
+        }
+    }
+    return $false
+}
+
+# 把原 config.toml 拆成：根级行（第一个表头之前）和逐表段落。
+# 本工具负责的根级 key 与 provider 子表会被丢弃，其余全部保留。
+function Split-TomlConfigText([string]$Text) {
+    $root = [System.Collections.Generic.List[string]]::new()
+    $tables = [System.Collections.Generic.List[object]]::new()
+    $current = $null
+    $skipContinuation = $false
+    $depth = 0
+
+    if ([string]::IsNullOrEmpty($Text)) {
+        return [pscustomobject]@{ Root = @(); Tables = $tables }
+    }
+
+    foreach ($line in ($Text -split "\r\n|\n|\r")) {
+        if ($skipContinuation) {
+            $depth += Get-TomlBracketDelta $line
+            if ($depth -le 0) { $skipContinuation = $false; $depth = 0 }
+            continue
+        }
+
+        $tableName = Get-TomlTableHeaderName $line
+        if ($tableName) {
+            $current = [pscustomobject]@{ Name = $tableName; Lines = [System.Collections.Generic.List[string]]::new() }
+            $current.Lines.Add($line)
+            $tables.Add($current)
+            continue
+        }
+
+        if ($null -eq $current) {
+            if ($line -match '^\s*#\s*Managed by Codex' -or $line -match '^\s*#\s*Mode:') { continue }
+            $key = Get-TomlBareKey $line
+            if ($key -and (Test-ManagerManagedRootKey $key $line)) {
+                $delta = Get-TomlBracketDelta $line
+                if ($delta -gt 0) { $skipContinuation = $true; $depth = $delta }
+                continue
+            }
+            $root.Add($line)
+        } else {
+            $current.Lines.Add($line)
+        }
+    }
+
+    return [pscustomobject]@{ Root = @($root); Tables = $tables }
+}
+
+function Remove-EdgeBlankLines([string[]]$Lines) {
+    if ($null -eq $Lines -or $Lines.Count -eq 0) { return @() }
+    $start = 0
+    $end = $Lines.Count - 1
+    while ($start -le $end -and [string]::IsNullOrWhiteSpace($Lines[$start])) { $start++ }
+    while ($end -ge $start -and [string]::IsNullOrWhiteSpace($Lines[$end])) { $end-- }
+    if ($start -gt $end) { return @() }
+    return @($Lines[$start..$end])
+}
+
+# 读取根级（第一个表头之前）的字符串值，避免误读其他表里的同名 key。
+function Get-TomlRootValueFromText([string]$Text, [string]$Key) {
+    foreach ($line in ($Text -split "\r\n|\n|\r")) {
+        if (Get-TomlTableHeaderName $line) { break }
+        $match = [regex]::Match($line, '^\s*' + [regex]::Escape($Key) + '\s*=\s*"((?:[^"\\]|\\.)*)"')
+        if ($match.Success) {
+            return $match.Groups[1].Value.Replace('\\', '\').Replace('\"', '"')
+        }
+    }
+    return ''
+}
+
+# 读取指定表（如 model_providers.cliproxyapi）里的字符串值。
+function Get-TomlTableValueFromText([string]$Text, [string]$TableName, [string]$Key) {
+    $current = ''
+    $wanted = $TableName.Trim().Trim('"').Trim("'")
+    foreach ($line in ($Text -split "\r\n|\n|\r")) {
+        $name = Get-TomlTableHeaderName $line
+        if ($name) {
+            $current = $name.Trim().Trim('"').Trim("'")
+            continue
+        }
+        if ($current -ine $wanted) { continue }
+        $match = [regex]::Match($line, '^\s*' + [regex]::Escape($Key) + '\s*=\s*"((?:[^"\\]|\\.)*)"')
+        if ($match.Success) {
+            return $match.Groups[1].Value.Replace('\\', '\').Replace('\"', '"')
+        }
+    }
+    return ''
+}
+
+function Get-TomlTableNames([string]$Text) {
+    $names = [System.Collections.Generic.List[string]]::new()
+    foreach ($line in ($Text -split "\r\n|\n|\r")) {
+        $name = Get-TomlTableHeaderName $line
+        if ($name) { $names.Add($name) }
+    }
+    return @($names)
+}
+
+# 单个 provider 的只读占位定义；该 provider 没配置/没使用过时返回空数组。
+function Get-ProviderShadowBlock([string]$Mode) {
     $lines = [System.Collections.Generic.List[string]]::new()
-
-    $lines.Add('# Managed by Codex 接口管理 (provider module, 原 401)')
+    $helperToml = ConvertTo-TomlString $script:ProviderHelperFile
 
     if ($Mode -eq 'cpa') {
-        $lines.Add('# Mode: CPA')
-        $lines.Add('model = ' + (ConvertTo-TomlString $Settings.Model))
-        $lines.Add('model_provider = "cliproxyapi"')
-        $lines.Add('model_reasoning_effort = ' + (ConvertTo-TomlString $Settings.ReasoningEffort))
-        $lines.Add('plan_mode_reasoning_effort = ' + (ConvertTo-TomlString $Settings.PlanReasoningEffort))
+        if (-not $script:LocalSettings.Contains('cpa')) { return @() }
+        $baseUrl = Get-SettingValue 'cpa' 'base_url' ''
+        $model = Get-SettingValue 'cpa' 'model' ''
+        if (-not ($baseUrl -and $model)) { return @() }
+        $ws = if ([bool](Get-SettingValue 'cpa' 'supports_websockets' $false)) { 'true' } else { 'false' }
         $lines.Add('')
+        $lines.Add('# 以下为 CPA 的只读占位定义（当前活跃 provider 不是 CPA 时仅用于 resume 历史会话）。')
+        $lines.Add('# 不代表当前正在使用 CPA。')
         $lines.Add('[model_providers.cliproxyapi]')
         $lines.Add('name = "CLIProxyAPI"')
-        $lines.Add('base_url = ' + (ConvertTo-TomlString $Settings.BaseUrl))
+        $lines.Add('base_url = ' + (ConvertTo-TomlString $baseUrl))
         $lines.Add('wire_api = "responses"')
         $lines.Add('supports_websockets = ' + $ws)
         $lines.Add('request_max_retries = 4')
@@ -467,6 +601,124 @@ function Write-ProviderConfig([string]$Mode, $Settings) {
         $lines.Add('args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ' + $helperToml + ', "-TokenFile", ' + (ConvertTo-TomlString $script:CpaTokenFile) + ']')
         $lines.Add('timeout_ms = 5000')
         $lines.Add('refresh_interval_ms = 0')
+        return @($lines)
+    }
+
+    if ($Mode -eq 'deepseek') {
+        if (-not $script:LocalSettings.Contains('deepseek')) { return @() }
+        $baseUrl = Get-SettingValue 'deepseek' 'base_url' ''
+        $model = Get-SettingValue 'deepseek' 'model' ''
+        if (-not ($baseUrl -and $model)) { return @() }
+        $lines.Add('')
+        $lines.Add('# 以下为 DeepSeek 的只读占位定义（当前活跃 provider 不是 DeepSeek 时仅用于 resume 历史会话）。')
+        $lines.Add('# 不代表当前正在使用 DeepSeek。')
+        $lines.Add('[model_providers.deepseek]')
+        $lines.Add('name = "DeepSeek"')
+        $lines.Add('base_url = ' + (ConvertTo-TomlString $baseUrl))
+        $lines.Add('wire_api = "responses"')
+        $lines.Add('supports_websockets = false')
+        $lines.Add('request_max_retries = 4')
+        $lines.Add('stream_max_retries = 5')
+        $lines.Add('stream_idle_timeout_ms = 300000')
+        $lines.Add('')
+        $lines.Add('[model_providers.deepseek.auth]')
+        $lines.Add('command = "powershell.exe"')
+        $lines.Add('args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ' + $helperToml + ', "-TokenFile", ' + (ConvertTo-TomlString $script:DeepSeekTokenFile) + ']')
+        $lines.Add('timeout_ms = 5000')
+        $lines.Add('refresh_interval_ms = 0')
+        return @($lines)
+    }
+
+    return @()
+}
+
+function Get-InactiveProviderShadowLines([string]$ActiveMode) {
+    $all = [System.Collections.Generic.List[string]]::new()
+    foreach ($mode in @('cpa', 'deepseek')) {
+        if ($mode -eq $ActiveMode) { continue }
+        foreach ($line in @(Get-ProviderShadowBlock $mode)) { $all.Add([string]$line) }
+    }
+    return @($all)
+}
+
+# 恢复"首次原配置"或时间戳备份后调用：把缺失的 provider 占位定义补回去，
+# 让切换前生成的历史会话仍然可以 codex resume。已有定义的表不会重复追加。
+function Add-ProviderShadowSections([string]$Text) {
+    if ($null -eq $Text) { $Text = '' }
+    $present = @(Get-TomlTableNames $Text)
+    $extra = [System.Collections.Generic.List[string]]::new()
+
+    foreach ($entry in @(
+            [pscustomobject]@{ Mode = 'cpa'; Id = 'cliproxyapi' },
+            [pscustomobject]@{ Mode = 'deepseek'; Id = 'deepseek' })) {
+        $exists = $false
+        foreach ($name in $present) {
+            $normalized = $name.Trim().Trim('"').Trim("'")
+            if ($normalized -ieq ('model_providers.' + $entry.Id) -or
+                $normalized.StartsWith('model_providers.' + $entry.Id + '.', [StringComparison]::OrdinalIgnoreCase)) {
+                $exists = $true
+                break
+            }
+        }
+        if ($exists) { continue }
+        foreach ($line in @(Get-ProviderShadowBlock $entry.Mode)) { $extra.Add([string]$line) }
+    }
+
+    if ($extra.Count -eq 0) { return $Text }
+    $trimmed = $Text.TrimEnd()
+    if ($trimmed) { $trimmed += [Environment]::NewLine }
+    return $trimmed + ($extra -join [Environment]::NewLine) + [Environment]::NewLine
+}
+
+# 恢复配置后统一补写 resume 占位定义：即使恢复出来的原配置里完全没有
+# provider 表，也不会破坏用 CPA/DeepSeek 生成的历史会话的 resume。
+function Restore-ManagerResumeShadows {
+    $exists = Test-Path -LiteralPath $script:ConfigFile -PathType Leaf
+    $text = if ($exists) { [IO.File]::ReadAllText($script:ConfigFile, [Text.Encoding]::UTF8) } else { '' }
+    $updated = Add-ProviderShadowSections $text
+    if ($updated -eq $text) { return }
+
+    Write-Utf8TextAtomic -Path $script:ConfigFile -Text $updated
+    Set-RestrictedFileAcl -Path $script:ConfigFile
+    Write-Info '已补写只读 provider 占位定义（仅用于 codex resume 历史会话，不改变当前生效的 provider）。'
+}
+
+function Write-ProviderConfig([string]$Mode, $Settings) {
+    Write-ProviderTokenHelper
+
+    $helperToml = ConvertTo-TomlString $script:ProviderHelperFile
+    $ws = if ($Settings.SupportsWebsockets) { 'true' } else { 'false' }
+
+    # 读取现有 config.toml，并把"非本工具管理"的部分原样保留。
+    $existing = ''
+    if (Test-Path -LiteralPath $script:ConfigFile -PathType Leaf) {
+        $existing = [IO.File]::ReadAllText($script:ConfigFile, [Text.Encoding]::UTF8)
+    }
+    $script:ManagerDropCatalog = ($Mode -eq 'deepseek')
+    $parts = Split-TomlConfigText $existing
+    $script:ManagerDropCatalog = $false
+
+    $rootLines = @(Remove-EdgeBlankLines @($parts.Root))
+    $parentProviderTables = [System.Collections.Generic.List[string]]::new()
+    $otherTables = [System.Collections.Generic.List[object]]::new()
+    foreach ($table in $parts.Tables) {
+        if (Test-ManagedProviderTableName $table.Name) { continue }
+        if ($table.Name.Trim().Trim('"').Trim("'") -ieq 'model_providers') {
+            foreach ($line in $table.Lines) { $parentProviderTables.Add([string]$line) }
+            continue
+        }
+        $otherTables.Add($table)
+    }
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $lines.Add('# Managed by Codex 接口管理 (provider module, 原 401)')
+
+    if ($Mode -eq 'cpa') {
+        $lines.Add('# Mode: CPA')
+        $lines.Add('model = ' + (ConvertTo-TomlString $Settings.Model))
+        $lines.Add('model_provider = "cliproxyapi"')
+        $lines.Add('model_reasoning_effort = ' + (ConvertTo-TomlString $Settings.ReasoningEffort))
+        $lines.Add('plan_mode_reasoning_effort = ' + (ConvertTo-TomlString $Settings.PlanReasoningEffort))
     } elseif ($Mode -eq 'deepseek') {
         Write-DeepSeekCatalog $Settings.Model
         $lines.Add('# Mode: DeepSeek V4 Flash')
@@ -488,7 +740,39 @@ function Write-ProviderConfig([string]$Mode, $Settings) {
         $lines.Add('model_reasoning_effort = ' + (ConvertTo-TomlString $Settings.ReasoningEffort))
         $lines.Add('plan_mode_reasoning_effort = ' + (ConvertTo-TomlString $Settings.PlanReasoningEffort))
         $lines.Add('model_catalog_json = ' + (ConvertTo-TomlString $script:DeepSeekCatalogFile))
+    } else {
+        Stop-WithError "未知模式：$Mode"
+    }
+
+    # 保留的根级 key（mcp/notify/agents/env/projects 之外的顶层配置等）
+    if ($rootLines.Count -gt 0) {
         $lines.Add('')
+        foreach ($line in $rootLines) { $lines.Add([string]$line) }
+    }
+
+    # [model_providers] 父表必须排在所有子表之前
+    if ($parentProviderTables.Count -gt 0) {
+        $lines.Add('')
+        foreach ($line in $parentProviderTables) { $lines.Add([string]$line) }
+    }
+
+    $lines.Add('')
+    if ($Mode -eq 'cpa') {
+        $lines.Add('[model_providers.cliproxyapi]')
+        $lines.Add('name = "CLIProxyAPI"')
+        $lines.Add('base_url = ' + (ConvertTo-TomlString $Settings.BaseUrl))
+        $lines.Add('wire_api = "responses"')
+        $lines.Add('supports_websockets = ' + $ws)
+        $lines.Add('request_max_retries = 4')
+        $lines.Add('stream_max_retries = 5')
+        $lines.Add('stream_idle_timeout_ms = 300000')
+        $lines.Add('')
+        $lines.Add('[model_providers.cliproxyapi.auth]')
+        $lines.Add('command = "powershell.exe"')
+        $lines.Add('args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ' + $helperToml + ', "-TokenFile", ' + (ConvertTo-TomlString $script:CpaTokenFile) + ']')
+        $lines.Add('timeout_ms = 5000')
+        $lines.Add('refresh_interval_ms = 0')
+    } else {
         $lines.Add('[model_providers.deepseek]')
         $lines.Add('name = "DeepSeek"')
         $lines.Add('base_url = ' + (ConvertTo-TomlString $Settings.BaseUrl))
@@ -503,14 +787,20 @@ function Write-ProviderConfig([string]$Mode, $Settings) {
         $lines.Add('args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ' + $helperToml + ', "-TokenFile", ' + (ConvertTo-TomlString $script:DeepSeekTokenFile) + ']')
         $lines.Add('timeout_ms = 5000')
         $lines.Add('refresh_interval_ms = 0')
-    } else {
-        Stop-WithError "未知模式：$Mode"
     }
 
-    foreach ($shadowLine in (Get-InactiveProviderShadowLines $Mode)) { $lines.Add($shadowLine) }
+    foreach ($shadowLine in (Get-InactiveProviderShadowLines $Mode)) { $lines.Add([string]$shadowLine) }
 
-    $lines.Add('')
-    Write-Utf8TextAtomic -Path $script:ConfigFile -Text ($lines -join [Environment]::NewLine)
+    # 其余用户配置表（mcp_servers / projects / tui / windows / 自定义 provider 等）
+    foreach ($table in $otherTables) {
+        $lines.Add('')
+        foreach ($line in $table.Lines) { $lines.Add([string]$line) }
+    }
+
+    # 保留段落之间最多一个空行，避免反复切换后空行越积越多。
+    $text = ($lines -join [Environment]::NewLine)
+    $text = [regex]::Replace($text, '(\r?\n){3,}', [Environment]::NewLine + [Environment]::NewLine).TrimEnd() + [Environment]::NewLine
+    Write-Utf8TextAtomic -Path $script:ConfigFile -Text $text
     Set-RestrictedFileAcl -Path $script:ConfigFile
 }
 
@@ -535,17 +825,22 @@ function Get-ProviderConfigSummary {
     }
 
     $text = [IO.File]::ReadAllText($script:ConfigFile, [Text.Encoding]::UTF8)
-    $providerMatch = [regex]::Match($text, '(?m)^\s*model_provider\s*=\s*"([^"]+)"')
-    $modelMatch = [regex]::Match($text, '(?m)^\s*model\s*=\s*"([^"]+)"')
-    $baseMatch = [regex]::Match($text, '(?m)^\s*base_url\s*=\s*"([^"]+)"')
-    $catalogMatch = [regex]::Match($text, '(?m)^\s*model_catalog_json\s*=\s*"([^"]+)"')
+    # 只认根级 model_provider/model/model_catalog_json；base_url 只认当前激活
+    # provider 的 [model_providers.<id>] 表，避免误取其他 provider 或占位定义。
+    $provider = Get-TomlRootValueFromText $text 'model_provider'
+    $model = Get-TomlRootValueFromText $text 'model'
+    $catalog = Get-TomlRootValueFromText $text 'model_catalog_json'
+    $baseUrl = ''
+    if ($provider) {
+        $baseUrl = Get-TomlTableValueFromText $text ('model_providers.' + $provider) 'base_url'
+    }
 
     return [pscustomobject]@{
         Exists = $true
-        Provider = if ($providerMatch.Success) { $providerMatch.Groups[1].Value } else { 'openai(default/unknown)' }
-        Model = if ($modelMatch.Success) { $modelMatch.Groups[1].Value } else { '' }
-        BaseUrl = if ($baseMatch.Success) { $baseMatch.Groups[1].Value } else { '' }
-        Catalog = if ($catalogMatch.Success) { $catalogMatch.Groups[1].Value.Replace('\\', '\') } else { '' }
+        Provider = if ($provider) { $provider } else { 'openai(default/unknown)' }
+        Model = $model
+        BaseUrl = $baseUrl
+        Catalog = $catalog
     }
 }
 
@@ -848,7 +1143,8 @@ function Switch-ToProviderMode([string]$Mode) {
 }
 
 function Restore-ProviderOriginal {
-    $settings = Get-ProviderRuntimeSettings (Get-ManagedProviderMode)
+    $currentMode = Get-ManagedProviderMode
+    $settings = if ($currentMode) { Get-ProviderRuntimeSettings $currentMode } else { Get-ProviderCommonSettings }
     Assert-CodexNotRunning $settings.RefuseIfRunning
     $original = Join-Path $script:ProviderOriginalDir 'snapshot'
     if (-not (Test-Path -LiteralPath (Join-Path $original 'meta.json') -PathType Leaf)) {
@@ -858,6 +1154,7 @@ function Restore-ProviderOriginal {
     $backup = New-ProviderTimestampBackup 'before-restore-original' $settings.BackupKeep
     try {
         Restore-ProviderStateSnapshot $original
+        Restore-ManagerResumeShadows
     } catch {
         $failure = $_.Exception.Message
         try { Restore-ProviderStateSnapshot $backup } catch {}
@@ -897,7 +1194,8 @@ function Get-ProviderBackupRows {
 }
 
 function Restore-ProviderTimestampBackup {
-    $settings = Get-ProviderRuntimeSettings (Get-ManagedProviderMode)
+    $currentMode = Get-ManagedProviderMode
+    $settings = if ($currentMode) { Get-ProviderRuntimeSettings $currentMode } else { Get-ProviderCommonSettings }
     Assert-CodexNotRunning $settings.RefuseIfRunning
     $rows = @(Get-ProviderBackupRows)
     if ($rows.Count -eq 0) {
@@ -921,6 +1219,7 @@ function Restore-ProviderTimestampBackup {
     $preRestore = New-ProviderStateSnapshot -ParentDir $script:ProviderBackupsDir -Reason 'before-restore-timestamp-backup'
     try {
         Restore-ProviderStateSnapshot $selected.Directory
+        Restore-ManagerResumeShadows
     } catch {
         $failure = $_.Exception.Message
         try { Restore-ProviderStateSnapshot $preRestore } catch {}
